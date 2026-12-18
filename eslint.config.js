@@ -20,4 +20,9 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Content modules (and shadcn's generated ui/) export registries and helpers alongside components.
+    files: ['src/site/**', 'src/examples/**', 'src/docs/**', 'src/components/ui/**'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])

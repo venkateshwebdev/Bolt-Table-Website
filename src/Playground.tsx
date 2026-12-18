@@ -1,536 +1,582 @@
-import { useState, useMemo, useCallback, useRef, useEffect, memo } from "react";
-import { BoltTable, type ColumnType } from "bolt-table";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { BoltTable, type BoltTableThemeOverrides, type ColumnType, type StylesTypes } from "bolt-table";
+import { Check, ChevronDown, ChevronRight, Code2, Copy, Eye, EyeOff, Maximize2, Minimize2, RotateCcw, Table2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { generateMonitors, type Monitor } from "./data";
-import {
-  RotateCcw,
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  Maximize2,
-  Minimize2,
-  Code2,
-  Table2,
-  Copy,
-  Check,
-  Pin,
-} from "lucide-react";
+import { ExpandedRowContent, LatencyBar, StatusCell, TagList, UptimeBadge } from "@/site/monitor";
+import { useTableTheme } from "@/site/theme";
 
-const playgroundData = generateMonitors(80);
+// ─── Settings ────────────────────────────────────────────────────────────────
 
-const PLAYGROUND_COLUMNS: ColumnType<Monitor>[] = [
-  { key: "name", dataIndex: "name", title: "Monitor", width: 180, sortable: true, sorter: (a: Monitor, b: Monitor) => a.name.localeCompare(b.name) },
-  { key: "status", dataIndex: "status", title: "Status", width: 110, sortable: true, filterable: true, filterFn: (val: string, record: Monitor) => record.status === val.toLowerCase() },
-  { key: "region", dataIndex: "region", title: "Region", width: 130, sortable: true },
-  { key: "latency", dataIndex: "latency", title: "Latency", width: 100, sortable: true, sorter: (a: Monitor, b: Monitor) => a.latency - b.latency },
-  { key: "uptime", dataIndex: "uptime", title: "Uptime", width: 90, sortable: true, sorter: (a: Monitor, b: Monitor) => a.uptime - b.uptime },
-  { key: "method", dataIndex: "method", title: "Method", width: 80 },
-  { key: "interval", dataIndex: "interval", title: "Interval", width: 80, sortable: true },
-  { key: "tags", dataIndex: "tags", title: "Tags", width: 180 },
+type Pin = "left" | "right" | false;
+type OverrideKey = "headerBg" | "rowHoverBg" | "rowSelectedBg" | "pinnedColumnBg" | "border";
+
+interface Settings {
+  rows: number;
+  theme: "site" | "auto" | "light" | "dark";
+  accentColor: string;
+  rowHeight: number;
+  dynamicRowHeight: boolean;
+  headerFontSize: number;
+  cellFontSize: number;
+  radius: number;
+  overrides: Partial<Record<OverrideKey, string>>;
+  pagination: boolean;
+  pageSize: number;
+  hidePageSelector: boolean;
+  selection: "none" | "checkbox" | "radio";
+  multiSort: boolean;
+  disabledFilters: boolean;
+  filterBuilder: boolean;
+  globalSearch: boolean;
+  columnSettings: boolean;
+  statusBar: boolean;
+  rowPinning: boolean;
+  expandable: boolean;
+  rowDrag: boolean;
+  rowAnimation: boolean;
+  groupBy: "" | "status" | "region" | "method";
+  loading: boolean;
+  empty: boolean;
+  hidden: Record<string, boolean>;
+  pinned: Record<string, Pin>;
+}
+
+const DEFAULT_ACCENT = "#1890ff";
+const PAGE_SIZE_OPTIONS = [10, 15, 20, 25, 50, 100];
+
+const DEFAULTS: Settings = {
+  rows: 200,
+  theme: "site",
+  accentColor: DEFAULT_ACCENT,
+  rowHeight: 40,
+  dynamicRowHeight: false,
+  headerFontSize: 12,
+  cellFontSize: 13,
+  radius: 6,
+  overrides: {},
+  pagination: true,
+  pageSize: 15,
+  hidePageSelector: false,
+  selection: "none",
+  multiSort: true,
+  disabledFilters: false,
+  filterBuilder: false,
+  globalSearch: true,
+  columnSettings: true,
+  statusBar: false,
+  rowPinning: false,
+  expandable: false,
+  rowDrag: false,
+  rowAnimation: false,
+  groupBy: "",
+  loading: false,
+  empty: false,
+  hidden: {},
+  pinned: { name: "left" },
+};
+
+const OVERRIDE_LABELS: Record<OverrideKey, string> = {
+  headerBg: "headerBg",
+  rowHoverBg: "rowHoverBg",
+  rowSelectedBg: "rowSelectedBg",
+  pinnedColumnBg: "pinnedColumnBg",
+  border: "border",
+};
+
+// ─── Columns ─────────────────────────────────────────────────────────────────
+
+const BASE_COLUMNS: ColumnType<Monitor>[] = [
+  { key: "name", dataIndex: "name", title: "Monitor", width: 180, copy: true },
+  { key: "status", dataIndex: "status", title: "Status", width: 120, render: (v) => <StatusCell status={v as Monitor["status"]} /> },
+  { key: "region", dataIndex: "region", title: "Region", width: 130 },
+  { key: "latency", dataIndex: "latency", title: "Latency", width: 150, filterType: "numberRange", render: (v) => <LatencyBar value={v as number} /> },
+  { key: "uptime", dataIndex: "uptime", title: "Uptime", width: 100, align: "right", filterType: "numberRange", render: (v) => <UptimeBadge value={v as number} /> },
+  { key: "method", dataIndex: "method", title: "Method", width: 90 },
+  { key: "interval", dataIndex: "interval", title: "Interval", width: 90, align: "right" },
+  { key: "tags", dataIndex: "tags", title: "Tags", width: 200, sortable: false, render: (v) => <TagList tags={v as string[]} /> },
 ];
 
-const ALL_COL_KEYS = PLAYGROUND_COLUMNS.map((c) => ({ key: c.key, title: c.title as string }));
+/** Plain-text columns for dynamic row heights, so wrapped text actually changes row heights. */
+const TEXT_RENDER_KEYS = new Set(["status", "latency", "uptime", "tags"]);
 
-// ─── Controls ────────────────────────────────────────────────────────────────
+function arrayMove<T>(arr: T[], from: number, to: number) {
+  const next = arr.slice();
+  const [item] = next.splice(from, 1);
+  next.splice(to, 0, item);
+  return next;
+}
 
-function ColorInput({ label, defaultValue, onChange }: { label: string; defaultValue: string; onChange: (v: string) => void }) {
-  const swatchRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLInputElement>(null);
-  const sync = (v: string) => { if (swatchRef.current) swatchRef.current.style.backgroundColor = v; if (textRef.current) textRef.current.value = v; onChange(v); };
+// ─── Controls (all controlled, so Reset and table-driven changes show up) ───
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-2">
-      <label className="text-xs text-muted-foreground shrink-0">{label}</label>
-      <div className="flex items-center gap-1.5">
-        <div className="relative">
-          <input type="color" defaultValue={defaultValue} onChange={(e) => sync(e.target.value)} className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
-          <div ref={swatchRef} className="w-6 h-6 rounded-md border border-border cursor-pointer" style={{ backgroundColor: defaultValue }} />
-        </div>
-        <input ref={textRef} type="text" defaultValue={defaultValue} onChange={(e) => sync(e.target.value)} className="w-[80px] h-6 rounded-md border border-border bg-transparent px-1.5 text-[11px] font-mono text-foreground" />
-      </div>
+    <div className="flex items-center justify-between gap-2 min-h-6">
+      <label className="text-xs text-muted-foreground shrink-0 font-mono">{label}</label>
+      <div className="flex items-center gap-1.5">{children}</div>
     </div>
   );
 }
 
-function RangeInput({ label, defaultValue, min, max, step = 1, suffix, onChange }: { label: string; defaultValue: number; min: number; max: number; step?: number; suffix?: string; onChange: (v: number) => void }) {
-  const numRef = useRef<HTMLSpanElement>(null);
+function Toggle({ label, value, onChange }: { label: string; value: boolean; onChange: (v: boolean) => void }) {
   return (
-    <div className="flex items-center justify-between gap-2">
-      <label className="text-xs text-muted-foreground shrink-0">{label}</label>
-      <div className="flex items-center gap-1.5">
-        <input type="range" min={min} max={max} step={step} defaultValue={defaultValue} onChange={(e) => { const v = Number(e.target.value); if (numRef.current) numRef.current.textContent = `${v}${suffix ?? ""}`; onChange(v); }} className="w-20 h-1 cursor-pointer" />
-        <span ref={numRef} className="text-[11px] font-mono text-muted-foreground w-10 text-right tabular-nums">{defaultValue}{suffix}</span>
-      </div>
-    </div>
-  );
-}
-
-function Toggle({ label, defaultValue, onChange }: { label: string; defaultValue: boolean; onChange: (v: boolean) => void }) {
-  const [on, setOn] = useState(defaultValue);
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <label className="text-xs text-muted-foreground shrink-0">{label}</label>
-      <button onClick={() => { const next = !on; setOn(next); onChange(next); }} className={`relative w-8 h-[18px] rounded-full transition-colors cursor-pointer ${on ? "bg-foreground" : "bg-muted-foreground/30"}`}>
-        <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-background transition-transform ${on ? "left-[16px]" : "left-[2px]"}`} />
+    <Row label={label}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={value}
+        aria-label={label}
+        onClick={() => onChange(!value)}
+        className={`relative w-8 h-[18px] rounded-full transition-colors cursor-pointer ${value ? "bg-foreground" : "bg-muted-foreground/30"}`}
+      >
+        <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-background transition-[left] ${value ? "left-[16px]" : "left-[2px]"}`} />
       </button>
-    </div>
+    </Row>
   );
 }
 
-function Select({ label, defaultValue, options, onChange }: { label: string; defaultValue: string; options: { value: string; label: string }[]; onChange: (v: string) => void }) {
+function Range({ label, value, min, max, step = 1, suffix = "", onChange }: { label: string; value: number; min: number; max: number; step?: number; suffix?: string; onChange: (v: number) => void }) {
   return (
-    <div className="flex items-center justify-between gap-2">
-      <label className="text-xs text-muted-foreground shrink-0">{label}</label>
-      <select defaultValue={defaultValue} onChange={(e) => onChange(e.target.value)} className="h-6 rounded-md border border-border bg-transparent px-1.5 text-[11px] text-foreground cursor-pointer">
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </div>
+    <Row label={label}>
+      <input type="range" aria-label={label} min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} className="w-20 h-1 cursor-pointer" />
+      <span className="text-[11px] font-mono text-muted-foreground w-10 text-right tabular-nums">
+        {value}
+        {suffix}
+      </span>
+    </Row>
   );
 }
 
-function Section({ title, children, defaultOpen = true }: { title: string; children: React.ReactNode; defaultOpen?: boolean }) {
+function Select<V extends string | number>({ label, value, options, onChange }: { label: string; value: V; options: { value: V; label: string }[]; onChange: (v: V) => void }) {
+  return (
+    <Row label={label}>
+      <select
+        aria-label={label}
+        value={String(value)}
+        onChange={(e) => onChange(options.find((o) => String(o.value) === e.target.value)!.value)}
+        className="h-6 rounded-md border border-border bg-background px-1.5 text-[11px] text-foreground cursor-pointer"
+      >
+        {options.map((o) => (
+          <option key={String(o.value)} value={String(o.value)}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </Row>
+  );
+}
+
+/** Color picker for an optional value: empty string means "not set". */
+function Color({ label, value, placeholder, onChange }: { label: string; value: string; placeholder: string; onChange: (v: string) => void }) {
+  return (
+    <Row label={label}>
+      <div className="relative w-6 h-6">
+        <input type="color" aria-label={`${label} color`} value={value || placeholder} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
+        <div className="w-6 h-6 rounded-md border border-border" style={{ background: value || "repeating-conic-gradient(var(--color-muted) 0 25%, transparent 0 50%) 50% / 8px 8px" }} />
+      </div>
+      <input
+        type="text"
+        aria-label={label}
+        value={value}
+        placeholder="default"
+        onChange={(e) => onChange(e.target.value)}
+        className="w-[76px] h-6 rounded-md border border-border bg-transparent px-1.5 text-[11px] font-mono text-foreground"
+      />
+    </Row>
+  );
+}
+
+function Section({ title, children, defaultOpen = true }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="border-b border-border last:border-b-0">
-      <button onClick={() => setOpen(!open)} className="flex items-center justify-between w-full px-4 py-2.5 text-xs font-semibold text-foreground hover:bg-muted/50 transition-colors cursor-pointer">
+      <button type="button" onClick={() => setOpen(!open)} className="flex items-center justify-between w-full px-4 py-2.5 text-xs font-semibold text-foreground hover:bg-muted/50 transition-colors cursor-pointer">
         {title}
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
       </button>
-      {open && <div className="px-4 pb-3 space-y-2.5">{children}</div>}
+      {open && <div className="px-4 pb-3 space-y-2">{children}</div>}
     </div>
   );
 }
 
-// ─── Memoized table ──────────────────────────────────────────────────────────
+// ─── Code generator ──────────────────────────────────────────────────────────
 
-interface TableShellProps {
-  columns: ColumnType<Monitor>[];
-  rowHeight: number;
-  accentColor: string;
-  autoHeight: boolean;
-  pagination: false | { current: number; pageSize: number; total: number };
-  onPaginationChange: (page: number, pageSize: number) => void;
-  rowSelection?: { type: "checkbox" | "radio"; selectedRowKeys: React.Key[]; onChange: (keys: React.Key[]) => void };
-  fullscreen: boolean;
-  pinnedBg: string;
-  pinnedHeaderBg: string;
-  rowPinning?: { top: React.Key[]; bottom: React.Key[] };
-  onRowPin?: (key: React.Key, pinned: "top" | "bottom" | false) => void;
-}
+function generateCode(s: Settings, overrides: BoltTableThemeOverrides): string {
+  const state: string[] = [];
+  const props: string[] = [`columns={columns}`, `data={data}`, `rowKey="id"`];
 
-const TableShell = memo(function TableShell({ columns, rowHeight, accentColor, autoHeight, pagination, onPaginationChange, rowSelection, fullscreen, pinnedBg, pinnedHeaderBg, rowPinning, onRowPin }: TableShellProps) {
-  const styles = useMemo(() => {
-    const s: Record<string, unknown> = {};
-    if (pinnedBg) s.pinnedBg = pinnedBg;
-    if (pinnedHeaderBg) s.pinnedHeader = { backgroundColor: pinnedHeaderBg };
-    return Object.keys(s).length > 0 ? s : undefined;
-  }, [pinnedBg, pinnedHeaderBg]);
-
-  return (
-    <BoltTable<Monitor>
-      columns={columns}
-      data={playgroundData}
-      rowKey="id"
-      rowHeight={rowHeight}
-      accentColor={accentColor}
-      autoHeight={fullscreen ? false : autoHeight}
-      pagination={pagination}
-      onPaginationChange={onPaginationChange}
-      rowSelection={rowSelection}
-      rowPinning={rowPinning}
-      onRowPin={onRowPin}
-      styles={styles as any}
-    />
-  );
-});
-
-// ─── Code Generator ──────────────────────────────────────────────────────────
-
-interface CodeState {
-  accentColor: string;
-  rowHeight: number;
-  autoHeight: boolean;
-  paginationOn: boolean;
-  pageSize: number;
-  selectionOn: boolean;
-  selectionType: string;
-  rowPinningOn: boolean;
-  pinnedBg: string;
-  pinnedHeaderBg: string;
-  css: {
-    headerFontSize: number;
-    headerFontWeight: string;
-    headerBg: string;
-    headerColor: string;
-    cellFontSize: number;
-    cellBg: string;
-    cellColor: string;
-    rowHoverBg: string;
-    rowSelectedBg: string;
-  };
-}
-
-function generateCode(s: CodeState): string {
-  const lines: string[] = [];
-  lines.push(`import { BoltTable, ColumnType } from "bolt-table";`);
-  lines.push(``);
-  lines.push(`const columns: ColumnType<YourData>[] = [`);
-  lines.push(`  { key: "name", dataIndex: "name", title: "Name", width: 180 },`);
-  lines.push(`  // ... your columns`);
-  lines.push(`];`);
-  lines.push(``);
-  lines.push(`export default function MyTable() {`);
-
-  if (s.selectionOn) {
-    lines.push(`  const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);`);
-    lines.push(``);
+  if (s.theme !== "site" && s.theme !== "auto") props.push(`theme="${s.theme}"`);
+  if (s.accentColor !== DEFAULT_ACCENT) props.push(`accentColor="${s.accentColor}"`);
+  if (Object.keys(overrides).length) {
+    props.push(`themeOverrides={{\n${Object.entries(overrides).map(([k, v]) => `        ${k}: "${v}",`).join("\n")}\n      }}`);
   }
-  if (s.rowPinningOn) {
-    lines.push(`  const [rowPinning, setRowPinning] = useState({ top: [], bottom: [] });`);
-    lines.push(``);
-  }
-  if (s.paginationOn) {
-    lines.push(`  const [page, setPage] = useState(1);`);
-    lines.push(`  const [pageSize, setPageSize] = useState(${s.pageSize});`);
-    lines.push(``);
-  }
+  if (s.rowHeight !== 40) props.push(`rowHeight={${s.rowHeight}}`);
+  if (s.dynamicRowHeight) props.push(`enableDynamicRowHeight`);
+  const styleParts: string[] = [];
+  if (s.headerFontSize !== DEFAULTS.headerFontSize) styleParts.push(`header: { fontSize: ${s.headerFontSize} }`);
+  if (s.cellFontSize !== DEFAULTS.cellFontSize) styleParts.push(`cell: { fontSize: ${s.cellFontSize} }`);
+  if (styleParts.length) props.push(`styles={{ ${styleParts.join(", ")} }}`);
 
-  lines.push(`  return (`);
-  lines.push(`    <BoltTable`);
-  lines.push(`      columns={columns}`);
-  lines.push(`      data={data}`);
-  lines.push(`      rowKey="id"`);
-
-  if (s.rowHeight !== 40) lines.push(`      rowHeight={${s.rowHeight}}`);
-  if (s.accentColor !== "#1890ff") lines.push(`      accentColor="${s.accentColor}"`);
-  if (!s.autoHeight) lines.push(`      autoHeight={false}`);
-
-
-  if (s.paginationOn) {
-    lines.push(`      pagination={{ current: page, pageSize, total: data.length }}`);
-    lines.push(`      onPaginationChange={(p, s) => { setPage(p); setPageSize(s); }}`);
+  if (s.pagination) {
+    state.push(`const [page, setPage] = useState(1);`, `const [pageSize, setPageSize] = useState(${s.pageSize});`);
+    props.push(
+      `pagination={{ current: page, pageSize${s.hidePageSelector ? ", hidePageSelector: true" : ""} }}`,
+      `onPaginationChange={(p, size) => {\n        setPage(p);\n        setPageSize(size);\n      }}`,
+    );
   } else {
-    lines.push(`      pagination={false}`);
+    props.push(`pagination={false}`);
   }
 
-  if (s.selectionOn) {
-    lines.push(`      rowSelection={{`);
-    lines.push(`        type: "${s.selectionType}",`);
-    lines.push(`        selectedRowKeys: selectedKeys,`);
-    lines.push(`        onChange: (keys) => setSelectedKeys(keys),`);
-    lines.push(`      }}`);
+  if (s.selection !== "none") {
+    state.push(`const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);`);
+    props.push(`rowSelection={{\n        type: "${s.selection}",\n        selectedRowKeys,\n        onChange: (keys) => setSelectedRowKeys(keys),\n      }}`);
   }
-
-  if (s.rowPinningOn) {
-    lines.push(`      rowPinning={rowPinning}`);
-    lines.push(`      onRowPin={(key, pinned) => {`);
-    lines.push(`        setRowPinning(prev => {`);
-    lines.push(`          const top = prev.top.filter(k => String(k) !== String(key));`);
-    lines.push(`          const bottom = prev.bottom.filter(k => String(k) !== String(key));`);
-    lines.push(`          if (pinned === 'top') top.push(key);`);
-    lines.push(`          if (pinned === 'bottom') bottom.push(key);`);
-    lines.push(`          return { top, bottom };`);
-    lines.push(`        });`);
-    lines.push(`      }}`);
+  if (s.multiSort) props.push(`multiSort`);
+  if (s.disabledFilters) props.push(`disabledFilters`);
+  if (s.filterBuilder) props.push(`enableFilterBuilder`);
+  if (!s.globalSearch) props.push(`hideGlobalSearch`);
+  if (!s.columnSettings) props.push(`showColumnSettings={false}`);
+  if (s.statusBar) props.push(`showStatusBar`);
+  if (s.rowPinning) props.push(`rowPinning`);
+  if (s.expandable) props.push(`expandable={{ expandedRowRender: (record) => <Details record={record} /> }}`);
+  if (s.rowDrag) {
+    props.push(`rowDragEnabled`, `onRowReorder={(from, to) => setData((d) => arrayMove(d, from, to))}`);
   }
+  if (s.rowAnimation) props.push(`enableRowAnimation`);
+  if (s.groupBy) props.push(`rowGrouping={{ groupBy: "${s.groupBy}", aggregations: { latency: "avg", uptime: "min" } }}`);
+  if (s.loading) props.push(`isLoading`);
 
-  // Build styles object
-  const styleProps: string[] = [];
-  const headerStyle: string[] = [];
-  const cellStyle: string[] = [];
+  const colLines = BASE_COLUMNS.map((c) => {
+    const extra: string[] = [];
+    if (s.hidden[c.key]) extra.push(`hidden: true`);
+    if (s.pinned[c.key]) extra.push(`pinned: "${s.pinned[c.key]}"`);
+    return `  { key: "${c.key}", dataIndex: "${c.dataIndex}", title: "${c.title as string}", width: ${c.width}${extra.length ? `, ${extra.join(", ")}` : ""} },`;
+  });
 
-  if (s.css.headerFontSize !== 12) headerStyle.push(`fontSize: ${s.css.headerFontSize}`);
-  if (s.css.headerFontWeight !== "500") headerStyle.push(`fontWeight: "${s.css.headerFontWeight}"`);
-  if (s.css.headerBg) headerStyle.push(`backgroundColor: "${s.css.headerBg}"`);
-  if (s.css.headerColor) headerStyle.push(`color: "${s.css.headerColor}"`);
-
-  if (s.css.cellFontSize !== 13) cellStyle.push(`fontSize: ${s.css.cellFontSize}`);
-  if (s.css.cellBg) cellStyle.push(`backgroundColor: "${s.css.cellBg}"`);
-  if (s.css.cellColor) cellStyle.push(`color: "${s.css.cellColor}"`);
-
-  if (headerStyle.length) styleProps.push(`header: { ${headerStyle.join(", ")} }`);
-  if (cellStyle.length) styleProps.push(`cell: { ${cellStyle.join(", ")} }`);
-  if (s.css.rowHoverBg) styleProps.push(`rowHover: { backgroundColor: "${s.css.rowHoverBg}" }`);
-  if (s.css.rowSelectedBg) styleProps.push(`rowSelected: { backgroundColor: "${s.css.rowSelectedBg}" }`);
-  if (s.pinnedBg) styleProps.push(`pinnedBg: "${s.pinnedBg}"`);
-  if (s.pinnedHeaderBg) styleProps.push(`pinnedHeader: { backgroundColor: "${s.pinnedHeaderBg}" }`);
-
-  if (styleProps.length) {
-    lines.push(`      styles={{`);
-    styleProps.forEach((p) => lines.push(`        ${p},`));
-    lines.push(`      }}`);
-  }
-
-  lines.push(`    />`);
-  lines.push(`  );`);
-  lines.push(`}`);
+  const lines = [
+    `import { useState } from "react";`,
+    `import { BoltTable, type ColumnType } from "bolt-table";`,
+    ``,
+    `const columns: ColumnType<Monitor>[] = [`,
+    ...colLines,
+    `];`,
+    ``,
+    `export default function MonitorsTable({ initialData }: { initialData: Monitor[] }) {`,
+    s.rowDrag ? `  const [data, setData] = useState(initialData);` : `  const data = initialData;`,
+    ...state.map((l) => `  ${l}`),
+    ``,
+    `  return (`,
+    `    <div style={{ height: 560 }}>`,
+    `      <BoltTable<Monitor>`,
+    ...props.map((p) => `        ${p.replace(/\n/g, "\n  ")}`),
+    `      />`,
+    `    </div>`,
+    `  );`,
+    `}`,
+  ];
   return lines.join("\n");
 }
 
 // ─── Playground ──────────────────────────────────────────────────────────────
 
 export default function Playground() {
-  const styleRef = useRef<HTMLStyleElement>(null);
+  const siteTheme = useTableTheme();
+  const [s, setS] = useState<Settings>(DEFAULTS);
+  const set = useCallback(<K extends keyof Settings>(key: K, value: Settings[K]) => setS((prev) => ({ ...prev, [key]: value })), []);
 
-  const [accentColor, setAccentColor] = useState("#1890ff");
-  const [rowHeight, setRowHeight] = useState(40);
-  const [autoHeight, setAutoHeight] = useState(false);
-  const [paginationOn, setPaginationOn] = useState(true);
+  const [data, setData] = useState(() => generateMonitors(DEFAULTS.rows));
+  const changeRows = (rows: number) => {
+    set("rows", rows);
+    setData(generateMonitors(rows));
+  };
+
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [selectionOn, setSelectionOn] = useState(false);
-  const [selectionType, setSelectionType] = useState<"checkbox" | "radio">("checkbox");
   const [selectedKeys, setSelectedKeys] = useState<React.Key[]>([]);
-  const [visibleCols, setVisibleCols] = useState<Record<string, boolean>>(() => Object.fromEntries(PLAYGROUND_COLUMNS.map((c) => [c.key, true])));
   const [fullscreen, setFullscreen] = useState(false);
-  const [rowPinningOn, setRowPinningOn] = useState(false);
-  const [rowPinning, setRowPinning] = useState<{ top: React.Key[]; bottom: React.Key[] }>({ top: [], bottom: [] });
-  const [pinnedBg, setPinnedBg] = useState("");
-  const [pinnedHeaderBg, setPinnedHeaderBg] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [tableKey, setTableKey] = useState(0);
 
-  const cssVals = useRef({
-    headerFontSize: 12, headerFontWeight: "500", headerBg: "", headerColor: "",
-    cellFontSize: 13, cellBg: "", cellColor: "",
-    rowHoverBg: "", rowSelectedBg: "",
-  });
+  const reset = () => {
+    setS(DEFAULTS);
+    setData(generateMonitors(DEFAULTS.rows));
+    setPage(1);
+    setSelectedKeys([]);
+    setShowCode(false);
+    // Remount the table to drop state the user changed inside it (sorts, filters, widths, order…).
+    setTableKey((k) => k + 1);
+  };
 
-  const flushCSS = useCallback(() => {
-    const el = styleRef.current;
-    if (!el) return;
-    const v = cssVals.current;
-    el.textContent = `
-      .pg-scope [data-column-key] {
-        font-size: ${v.headerFontSize}px !important;
-        font-weight: ${v.headerFontWeight} !important;
-        ${v.headerBg ? `background-color: ${v.headerBg} !important;` : ""}
-        ${v.headerColor ? `color: ${v.headerColor} !important;` : ""}
-      }
-      .pg-scope [data-row-key] > div > div {
-        font-size: ${v.cellFontSize}px !important;
-        ${v.cellBg ? `background-color: ${v.cellBg} !important;` : ""}
-        ${v.cellColor ? `color: ${v.cellColor} !important;` : ""}
-      }
-      ${v.rowHoverBg ? `.pg-scope [data-row-key][data-hover] > div { background-color: ${v.rowHoverBg} !important; }` : ""}
-      ${v.rowSelectedBg ? `.pg-scope [data-row-key][data-selected] > div { background-color: ${v.rowSelectedBg} !important; }` : ""}
-    `;
-  }, []);
-
-  const setCSS = useCallback(<K extends keyof typeof cssVals.current>(key: K, value: (typeof cssVals.current)[K]) => {
-    cssVals.current[key] = value;
-    flushCSS();
-  }, [flushCSS]);
-
-  useEffect(() => { flushCSS(); }, [flushCSS]);
-
-  const columns = useMemo(
-    () => PLAYGROUND_COLUMNS.filter((c) => visibleCols[c.key] !== false),
-    [visibleCols],
+  const columns = useMemo<ColumnType<Monitor>[]>(
+    () =>
+      BASE_COLUMNS.map((c) => ({
+        ...c,
+        ...(s.dynamicRowHeight && TEXT_RENDER_KEYS.has(c.key) ? { render: undefined } : null),
+        hidden: !!s.hidden[c.key],
+        pinned: s.pinned[c.key] ?? false,
+      })),
+    [s.hidden, s.pinned, s.dynamicRowHeight],
   );
 
-  const pagination = useMemo(
-    () => (paginationOn ? { current: page, pageSize, total: playgroundData.length } : false as const),
-    [paginationOn, page, pageSize],
+  const overrides = useMemo<BoltTableThemeOverrides>(() => {
+    const o: BoltTableThemeOverrides = {};
+    for (const [k, v] of Object.entries(s.overrides)) if (v) o[k as OverrideKey] = v;
+    if (s.radius !== DEFAULTS.radius) o.radius = `${s.radius}px`;
+    return o;
+  }, [s.overrides, s.radius]);
+
+  const styles = useMemo<StylesTypes>(
+    () => ({ header: { fontSize: s.headerFontSize }, cell: { fontSize: s.cellFontSize } }),
+    [s.headerFontSize, s.cellFontSize],
   );
 
-  const handlePaginationChange = useCallback((p: number, s: number) => { setPage(p); setPageSize(s); }, []);
+  const expandable = useMemo(
+    () => (s.expandable ? { expandedRowRender: (record: Monitor) => <ExpandedRowContent record={record} /> } : undefined),
+    [s.expandable],
+  );
+
+  const rowGrouping = useMemo(
+    () => (s.groupBy ? { groupBy: s.groupBy, aggregations: { latency: "avg" as const, uptime: "min" as const } } : undefined),
+    [s.groupBy],
+  );
 
   const rowSelection = useMemo(
-    () => selectionOn ? { type: selectionType, selectedRowKeys: selectedKeys, onChange: setSelectedKeys } : undefined,
-    [selectionOn, selectionType, selectedKeys],
+    () => (s.selection !== "none" ? { type: s.selection, selectedRowKeys: selectedKeys, onChange: (keys: React.Key[]) => setSelectedKeys(keys) } : undefined),
+    [s.selection, selectedKeys],
   );
 
-  const handleRowPin = useCallback((key: React.Key, pinned: "top" | "bottom" | false) => {
-    setRowPinning((prev) => {
-      const top = (prev.top ?? []).filter((k) => String(k) !== String(key));
-      const bottom = (prev.bottom ?? []).filter((k) => String(k) !== String(key));
-      if (pinned === "top") top.push(key);
-      if (pinned === "bottom") bottom.push(key);
-      return { top, bottom };
-    });
+  const onRowReorder = useCallback((from: number, to: number) => setData((d) => arrayMove(d, from, to)), []);
+  // Keep the panel in sync with choices made inside the table (footer dropdown, header menu).
+  const onPaginationChange = useCallback((p: number, size: number) => {
+    setPage(p);
+    setS((prev) => (prev.pageSize === size ? prev : { ...prev, pageSize: size }));
   }, []);
-
-  const [resetKey, setResetKey] = useState(0);
-  const reset = useCallback(() => {
-    setAccentColor("#1890ff"); setRowHeight(40); setAutoHeight(true);
-    setPaginationOn(true); setPage(1); setPageSize(10);
-    setSelectionOn(false); setSelectionType("checkbox"); setSelectedKeys([]);
-    setRowPinningOn(false); setRowPinning({ top: [], bottom: [] });
-    setPinnedBg(""); setPinnedHeaderBg("");
-    setVisibleCols(Object.fromEntries(PLAYGROUND_COLUMNS.map((c) => [c.key, true])));
-    cssVals.current = { headerFontSize: 12, headerFontWeight: "500", headerBg: "", headerColor: "", cellFontSize: 13, cellBg: "", cellColor: "", rowHoverBg: "", rowSelectedBg: "" };
-    flushCSS();
-    setResetKey((k) => k + 1);
-    setShowCode(false);
-  }, [flushCSS]);
+  const onColumnHide = useCallback((key: string, hidden: boolean) => setS((prev) => ({ ...prev, hidden: { ...prev.hidden, [key]: hidden } })), []);
+  const onColumnPin = useCallback((key: string, pinned: Pin) => setS((prev) => ({ ...prev, pinned: { ...prev.pinned, [key]: pinned } })), []);
 
   useEffect(() => {
     if (!fullscreen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFullscreen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [fullscreen]);
 
-  const codeString = useMemo(() => generateCode({
-    accentColor, rowHeight, autoHeight,
-    paginationOn, pageSize, selectionOn, selectionType,
-    rowPinningOn, pinnedBg, pinnedHeaderBg,
-    css: cssVals.current,
-  }), [accentColor, rowHeight, autoHeight, paginationOn, pageSize, selectionOn, selectionType, rowPinningOn, pinnedBg, pinnedHeaderBg, showCode]);
-
-  const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(codeString).then(() => {
+  const code = useMemo(() => (showCode ? generateCode(s, overrides) : ""), [showCode, s, overrides]);
+  const copyCode = () => {
+    navigator.clipboard?.writeText(code).then(() => {
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopied(false), 1500);
     });
-  }, [codeString]);
+  };
+
+  const tableData = s.empty ? EMPTY : data;
 
   return (
-    <div className={`flex gap-0 rounded-md overflow-hidden border ${fullscreen ? "fixed inset-0 z-[9999] bg-background" : "h-[calc(100vh-200px)] min-h-[500px]"}`}>
-      {/* ── Left Panel ───────────────────────────────────────── */}
-      <div className="w-[300px] shrink-0 border-r bg-background overflow-y-auto" key={resetKey}>
+    <div className={`flex rounded-md overflow-hidden border bg-background ${fullscreen ? "fixed inset-0 z-[9999] rounded-none" : "h-[calc(100vh-180px)] min-h-[560px]"}`}>
+      {/* ── Controls ─────────────────────────────────────────── */}
+      <div className="w-[300px] shrink-0 border-r overflow-y-auto">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <h3 className="text-sm font-semibold text-foreground">Props</h3>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="sm" className="h-6 text-[10px] gap-1 px-2 text-muted-foreground" onClick={reset}>
-              <RotateCcw size={10} /> Reset
-            </Button>
-          </div>
+          <Button variant="ghost" size="sm" className="h-6 text-[10px] gap-1 px-2 text-muted-foreground" onClick={reset}>
+            <RotateCcw size={10} /> Reset
+          </Button>
         </div>
 
-        <Section title="General">
-          <ColorInput label="accentColor" defaultValue="#1890ff" onChange={setAccentColor} />
-          <RangeInput label="rowHeight" defaultValue={40} min={28} max={64} suffix="px" onChange={setRowHeight} />
-          <Toggle label="autoHeight" defaultValue={false} onChange={setAutoHeight} />
+        <Section title="Data">
+          <Select label="rows" value={s.rows} options={[50, 200, 1000, 10000, 50000].map((n) => ({ value: n, label: n.toLocaleString() }))} onChange={changeRows} />
+          <Toggle label="isLoading" value={s.loading} onChange={(v) => set("loading", v)} />
+          <Toggle label="empty data" value={s.empty} onChange={(v) => set("empty", v)} />
         </Section>
 
         <Section title="Pagination">
-          <Toggle label="Enabled" defaultValue={true} onChange={setPaginationOn} />
-          <RangeInput label="pageSize" defaultValue={10} min={5} max={50} step={5} onChange={(v) => { setPageSize(v); setPage(1); }} />
+          <Toggle label="pagination" value={s.pagination} onChange={(v) => set("pagination", v)} />
+          <Select
+            label="pageSize"
+            value={s.pageSize}
+            options={Array.from(new Set([...PAGE_SIZE_OPTIONS, s.pageSize])).sort((a, b) => a - b).map((n) => ({ value: n, label: String(n) }))}
+            onChange={(v) => {
+              set("pageSize", v);
+              setPage(1);
+            }}
+          />
+          <Toggle label="hidePageSelector" value={s.hidePageSelector} onChange={(v) => set("hidePageSelector", v)} />
+          {s.pagination && <p className="text-[10px] text-muted-foreground">The footer dropdown and this control stay in sync.</p>}
         </Section>
 
-        <Section title="Row Selection">
-          <Toggle label="Enabled" defaultValue={false} onChange={setSelectionOn} />
-          <Select label="Type" defaultValue="checkbox" options={[{ value: "checkbox", label: "Checkbox" }, { value: "radio", label: "Radio" }]} onChange={(v) => setSelectionType(v as "checkbox" | "radio")} />
+        <Section title="Theme">
+          <Select
+            label="theme"
+            value={s.theme}
+            options={[
+              { value: "site", label: "Follow site" },
+              { value: "auto", label: "auto" },
+              { value: "light", label: "light" },
+              { value: "dark", label: "dark" },
+            ]}
+            onChange={(v) => set("theme", v)}
+          />
+          <Color label="accentColor" value={s.accentColor} placeholder={DEFAULT_ACCENT} onChange={(v) => set("accentColor", v || DEFAULT_ACCENT)} />
+          {(Object.keys(OVERRIDE_LABELS) as OverrideKey[]).map((k) => (
+            <Color key={k} label={OVERRIDE_LABELS[k]} value={s.overrides[k] ?? ""} placeholder="#888888" onChange={(v) => set("overrides", { ...s.overrides, [k]: v })} />
+          ))}
+          <Range label="radius" value={s.radius} min={0} max={14} suffix="px" onChange={(v) => set("radius", v)} />
         </Section>
 
-        <Section title="Row Pinning">
-          <Toggle label="Enabled" defaultValue={false} onChange={(v) => { setRowPinningOn(v); if (!v) setRowPinning({ top: [], bottom: [] }); }} />
-          {rowPinningOn && (rowPinning.top.length > 0 || rowPinning.bottom.length > 0) && (
-            <div className="space-y-1">
-              {rowPinning.top.length > 0 && (
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-muted-foreground"><Pin size={10} className="inline mr-1" />{rowPinning.top.length} pinned top</span>
-                </div>
-              )}
-              {rowPinning.bottom.length > 0 && (
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-muted-foreground"><Pin size={10} className="inline mr-1" />{rowPinning.bottom.length} pinned bottom</span>
-                </div>
-              )}
-              <button onClick={() => setRowPinning({ top: [], bottom: [] })} className="text-[10px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer underline">
-                Unpin all
-              </button>
-            </div>
-          )}
-          {rowPinningOn && rowPinning.top.length === 0 && rowPinning.bottom.length === 0 && (
-            <p className="text-[10px] text-muted-foreground">Right-click any cell to pin rows</p>
-          )}
+        <Section title="Layout">
+          <Range label="rowHeight" value={s.rowHeight} min={28} max={64} suffix="px" onChange={(v) => set("rowHeight", v)} />
+          <Toggle label="enableDynamicRowHeight" value={s.dynamicRowHeight} onChange={(v) => set("dynamicRowHeight", v)} />
+          <Range label="header fontSize" value={s.headerFontSize} min={10} max={16} suffix="px" onChange={(v) => set("headerFontSize", v)} />
+          <Range label="cell fontSize" value={s.cellFontSize} min={10} max={16} suffix="px" onChange={(v) => set("cellFontSize", v)} />
         </Section>
 
-        <Section title="Header Styles" defaultOpen={false}>
-          <RangeInput label="fontSize" defaultValue={12} min={9} max={18} suffix="px" onChange={(v) => setCSS("headerFontSize", v)} />
-          <Select label="fontWeight" defaultValue="500" options={[{ value: "400", label: "Normal" }, { value: "500", label: "Medium" }, { value: "600", label: "Semibold" }, { value: "700", label: "Bold" }]} onChange={(v) => setCSS("headerFontWeight", v)} />
-          <ColorInput label="background" defaultValue="#ffffff" onChange={(v) => setCSS("headerBg", v)} />
-          <ColorInput label="color" defaultValue="#6b7280" onChange={(v) => setCSS("headerColor", v)} />
-        </Section>
-
-        <Section title="Cell Styles" defaultOpen={false}>
-          <RangeInput label="fontSize" defaultValue={13} min={10} max={18} suffix="px" onChange={(v) => setCSS("cellFontSize", v)} />
-          <ColorInput label="background" defaultValue="#ffffff" onChange={(v) => setCSS("cellBg", v)} />
-          <ColorInput label="color" defaultValue="#1f2937" onChange={(v) => setCSS("cellColor", v)} />
-        </Section>
-
-        <Section title="Row Styles" defaultOpen={false}>
-          <ColorInput label="hoverBg" defaultValue="#f3f4f6" onChange={(v) => setCSS("rowHoverBg", v)} />
-          <ColorInput label="selectedBg" defaultValue="#dbeafe" onChange={(v) => setCSS("rowSelectedBg", v)} />
-        </Section>
-
-        <Section title="Pinned Styles" defaultOpen={false}>
-          <ColorInput label="pinnedBg" defaultValue="#ffffff" onChange={setPinnedBg} />
-          <ColorInput label="pinnedHeaderBg" defaultValue="#ffffff" onChange={setPinnedHeaderBg} />
+        <Section title="Features">
+          <Select
+            label="rowSelection"
+            value={s.selection}
+            options={[
+              { value: "none", label: "off" },
+              { value: "checkbox", label: "checkbox" },
+              { value: "radio", label: "radio" },
+            ]}
+            onChange={(v) => {
+              set("selection", v);
+              setSelectedKeys([]);
+            }}
+          />
+          <Select
+            label="rowGrouping"
+            value={s.groupBy}
+            options={[
+              { value: "", label: "off" },
+              { value: "status", label: "status" },
+              { value: "region", label: "region" },
+              { value: "method", label: "method" },
+            ]}
+            onChange={(v) => set("groupBy", v)}
+          />
+          <Toggle label="multiSort" value={s.multiSort} onChange={(v) => set("multiSort", v)} />
+          <Toggle label="disabledFilters" value={s.disabledFilters} onChange={(v) => set("disabledFilters", v)} />
+          <Toggle label="enableFilterBuilder" value={s.filterBuilder} onChange={(v) => set("filterBuilder", v)} />
+          <Toggle label="global search" value={s.globalSearch} onChange={(v) => set("globalSearch", v)} />
+          <Toggle label="showColumnSettings" value={s.columnSettings} onChange={(v) => set("columnSettings", v)} />
+          <Toggle label="showStatusBar" value={s.statusBar} onChange={(v) => set("statusBar", v)} />
+          <Toggle label="rowPinning" value={s.rowPinning} onChange={(v) => set("rowPinning", v)} />
+          <Toggle label="expandable" value={s.expandable} onChange={(v) => set("expandable", v)} />
+          <Toggle label="rowDragEnabled" value={s.rowDrag} onChange={(v) => set("rowDrag", v)} />
+          <Toggle label="enableRowAnimation" value={s.rowAnimation} onChange={(v) => set("rowAnimation", v)} />
         </Section>
 
         <Section title="Columns" defaultOpen={false}>
-          {ALL_COL_KEYS.map(({ key, title }) => (
-            <ColumnToggle key={key} colKey={key} title={title} visibleCols={visibleCols} setVisibleCols={setVisibleCols} />
-          ))}
+          {BASE_COLUMNS.map((c) => {
+            const hidden = !!s.hidden[c.key];
+            return (
+              <Row key={c.key} label={c.key}>
+                <select
+                  aria-label={`${c.key} pinned`}
+                  value={String(s.pinned[c.key] ?? false)}
+                  onChange={(e) => set("pinned", { ...s.pinned, [c.key]: e.target.value === "false" ? false : (e.target.value as Pin) })}
+                  className="h-6 rounded-md border border-border bg-background px-1 text-[11px] text-foreground cursor-pointer"
+                >
+                  <option value="false">unpinned</option>
+                  <option value="left">left</option>
+                  <option value="right">right</option>
+                </select>
+                <button
+                  type="button"
+                  aria-label={hidden ? `Show ${c.key}` : `Hide ${c.key}`}
+                  onClick={() => set("hidden", { ...s.hidden, [c.key]: !hidden })}
+                  className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                >
+                  {hidden ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </Row>
+            );
+          })}
         </Section>
       </div>
 
-      {/* ── Right Panel ──────────────────────────────────────── */}
-      <div className="flex-1 overflow-hidden flex flex-col">
+      {/* ── Preview / code ───────────────────────────────────── */}
+      <div className="flex-1 min-w-0 overflow-hidden flex flex-col">
         <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-muted/30">
           <div className="flex items-center gap-2">
-            {fullscreen && (
-              <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted-foreground" onClick={() => setFullscreen(false)}>
-                <Minimize2 size={12} />
-              </Button>
-            )}
             <span className="text-xs font-semibold text-foreground">{showCode ? "Code" : "Preview"}</span>
-            <Badge variant="secondary" className="text-[10px] font-mono">{playgroundData.length} rows</Badge>
-            {selectionOn && selectedKeys.length > 0 && <Badge variant="outline" className="text-[10px]">{selectedKeys.length} selected</Badge>}
-            {rowPinningOn && (rowPinning.top.length + rowPinning.bottom.length) > 0 && <Badge variant="outline" className="text-[10px]">{rowPinning.top.length + rowPinning.bottom.length} pinned</Badge>}
+            <Badge variant="secondary" className="text-[10px] font-mono">
+              {tableData.length.toLocaleString()} rows
+            </Badge>
+            {s.pagination && (
+              <Badge variant="outline" className="text-[10px] font-mono">
+                page {page} · {s.pageSize}/page
+              </Badge>
+            )}
+            {selectedKeys.length > 0 && (
+              <Badge variant="outline" className="text-[10px]">
+                {selectedKeys.length} selected
+              </Badge>
+            )}
           </div>
           <div className="flex items-center gap-1">
-            <Button
-              variant={showCode ? "secondary" : "ghost"}
-              size="sm"
-              className="h-6 text-[10px] gap-1 px-2"
-              onClick={() => setShowCode(!showCode)}
-            >
+            <Button variant={showCode ? "secondary" : "ghost"} size="sm" className="h-6 text-[10px] gap-1 px-2" onClick={() => setShowCode(!showCode)}>
               {showCode ? <Table2 size={10} /> : <Code2 size={10} />}
               {showCode ? "Preview" : "Code"}
             </Button>
             {showCode && (
-              <Button variant="ghost" size="sm" className="h-6 text-[10px] gap-1 px-2 text-muted-foreground" onClick={handleCopy}>
+              <Button variant="ghost" size="sm" className="h-6 text-[10px] gap-1 px-2 text-muted-foreground" onClick={copyCode}>
                 {copied ? <Check size={10} /> : <Copy size={10} />}
                 {copied ? "Copied" : "Copy"}
               </Button>
             )}
-            {!fullscreen && (
-              <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-muted-foreground" onClick={() => setFullscreen(true)}>
-                <Maximize2 size={12} />
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 w-6 p-0 text-muted-foreground"
+              onClick={() => setFullscreen(!fullscreen)}
+              aria-label={fullscreen ? "Exit full screen" : "Full screen"}
+            >
+              {fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+            </Button>
           </div>
         </div>
-
-        <style ref={styleRef} />
 
         {showCode ? (
           <div className="flex-1 overflow-auto p-4 bg-muted/20">
             <pre className="text-xs font-mono leading-relaxed text-foreground whitespace-pre">
-              <code>{codeString}</code>
+              <code>{code}</code>
             </pre>
           </div>
         ) : (
-          <div className="pg-scope flex-1 overflow-hidden">
-            <TableShell
+          <div className="flex-1 min-h-0">
+            <BoltTable<Monitor>
+              key={tableKey}
               columns={columns}
-              rowHeight={rowHeight}
-              accentColor={accentColor}
-              autoHeight={autoHeight}
-              pagination={pagination}
-              onPaginationChange={handlePaginationChange}
+              data={tableData}
+              rowKey="id"
+              theme={s.theme === "site" ? siteTheme : s.theme}
+              accentColor={s.accentColor}
+              themeOverrides={overrides}
+              styles={styles}
+              rowHeight={s.rowHeight}
+              enableDynamicRowHeight={s.dynamicRowHeight}
+              pagination={s.pagination ? { current: page, pageSize: s.pageSize, hidePageSelector: s.hidePageSelector } : false}
+              onPaginationChange={onPaginationChange}
               rowSelection={rowSelection}
-              fullscreen={fullscreen}
-              pinnedBg={pinnedBg}
-              pinnedHeaderBg={pinnedHeaderBg}
-              rowPinning={rowPinningOn ? rowPinning : undefined}
-              onRowPin={rowPinningOn ? handleRowPin : undefined}
+              multiSort={s.multiSort}
+              disabledFilters={s.disabledFilters}
+              enableFilterBuilder={s.filterBuilder}
+              hideGlobalSearch={!s.globalSearch}
+              showColumnSettings={s.columnSettings}
+              showStatusBar={s.statusBar}
+              rowPinning={s.rowPinning}
+              expandable={expandable}
+              rowDragEnabled={s.rowDrag}
+              onRowReorder={onRowReorder}
+              enableRowAnimation={s.rowAnimation}
+              rowGrouping={rowGrouping}
+              isLoading={s.loading}
+              onColumnHide={onColumnHide}
+              onColumnPin={onColumnPin}
             />
           </div>
         )}
@@ -539,14 +585,4 @@ export default function Playground() {
   );
 }
 
-const ColumnToggle = memo(function ColumnToggle({ colKey, title, visibleCols, setVisibleCols }: { colKey: string; title: string; visibleCols: Record<string, boolean>; setVisibleCols: React.Dispatch<React.SetStateAction<Record<string, boolean>>> }) {
-  const visible = visibleCols[colKey] !== false;
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-xs text-muted-foreground">{title}</span>
-      <button onClick={() => setVisibleCols((prev) => ({ ...prev, [colKey]: !prev[colKey] }))} className="text-muted-foreground hover:text-foreground transition-colors cursor-pointer">
-        {visible ? <Eye size={14} /> : <EyeOff size={14} />}
-      </button>
-    </div>
-  );
-});
+const EMPTY: Monitor[] = [];
