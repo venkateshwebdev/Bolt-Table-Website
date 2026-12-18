@@ -293,8 +293,9 @@ const ${preset.id}: BoltTableThemeOverrides = ${objectCode(preset.overrides)};`
         <p>
           Every color is a token, exposed as a CSS custom property scoped to one table instance — two tables on a page
           never overwrite each other, and menus/popovers inherit their table's tokens. Set them with{" "}
-          <C>themeOverrides</C> (camelCase keys) or from your own CSS on a class you pass to <C>className</C> (kebab-case
-          variables, see the next example). <C>themeOverrides</C> and <C>accentColor</C> are applied inline, so they win
+          <C>themeOverrides</C> (camelCase keys) or from your own CSS on a class you pass to <C>className</C>, e.g.{" "}
+          <C>{".orders { --bt-accent: #7c3aed; }"}</C> (with Tailwind v4 utilities, add <C>!</C> — see the next
+          example). <C>themeOverrides</C> and <C>accentColor</C> are applied inline, so they win
           over values set from a class. The light/dark defaults are exported as <C>lightTheme</C> / <C>darkTheme</C>.
         </p>
         <div className="flex flex-wrap gap-1 pt-2">
@@ -311,17 +312,22 @@ const ${preset.id}: BoltTableThemeOverrides = ${objectCode(preset.overrides)};`
 
 // ─── 2. Styling with classNames / styles ─────────────────────────────────────
 
+// Tailwind v4 emits utilities inside \`@layer utilities\`, and unlayered CSS (like the table's scoped stylesheet)
+// beats layered CSS whatever the specificity. So utilities that set a property the stylesheet also sets
+// (theme variables, cell padding, button background/radius/color) need Tailwind's \`!\` suffix.
 const STYLED_WRAPPER =
-  "[--bt-accent:#7c3aed] [--bt-header-bg:#f5f3ff] [--bt-header-text:#5b21b6] [--bt-border:rgba(124,58,237,0.16)] [--bt-row-hover-bg:rgba(124,58,237,0.06)] [--bt-footer-bg:#faf8ff] dark:[--bt-accent:#a78bfa] dark:[--bt-header-bg:#1e1b4b] dark:[--bt-header-text:#c4b5fd] dark:[--bt-footer-bg:#13112b] dark:[--bt-border:rgba(167,139,250,0.18)]";
+  "[--bt-accent:#7c3aed]! [--bt-header-bg:#f5f3ff]! [--bt-header-text:#5b21b6]! [--bt-border:rgba(124,58,237,0.16)]! [--bt-row-hover-bg:rgba(124,58,237,0.06)]! [--bt-footer-bg:#faf8ff]! dark:[--bt-accent:#a78bfa]! dark:[--bt-header-bg:#1e1b4b]! dark:[--bt-header-text:#c4b5fd]! dark:[--bt-footer-bg:#13112b]! dark:[--bt-border:rgba(167,139,250,0.18)]!";
 
 const STYLED_CLASSNAMES: ClassNamesTypes = {
+  // Properties the stylesheet doesn't set: plain utilities work.
   header: "uppercase tracking-wider text-[11px]",
-  cell: "px-4",
   toolbar: "bg-violet-50/60 dark:bg-violet-950/20",
   searchInput: "placeholder:italic",
-  paginationButton: "rounded-full",
-  paginationActiveButton: "bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:hover:bg-violet-600",
   paginationInfo: "font-mono text-xs",
+  // Properties the stylesheet does set: add `!`.
+  cell: "px-4!",
+  paginationButton: "rounded-full!",
+  paginationActiveButton: "bg-violet-600! text-white! hover:bg-violet-700! dark:bg-violet-500! dark:hover:bg-violet-600!",
 };
 
 const STYLED_STYLES: StylesTypes = {
@@ -338,10 +344,10 @@ function StylingExample() {
       title="Styling with classNames & styles"
       description={
         <>
-          <C>classNames</C> puts your classes (Tailwind here) on specific parts — <C>header</C>, <C>cell</C>,{" "}
-          <C>row</C>, <C>toolbar</C>, <C>searchInput</C>, <C>pagination</C>, <C>paginationActiveButton</C>, and more.
-          The built-in stylesheet is wrapped in <C>:where()</C> (zero specificity), so a plain class beats it without{" "}
-          <C>!important</C>. Colors come from <C>--bt-*</C> variables, which you can set from a class too.
+          <C>classNames</C> puts your classes on specific parts — <C>header</C>, <C>cell</C>, <C>row</C>,{" "}
+          <C>toolbar</C>, <C>searchInput</C>, <C>pagination</C>, <C>paginationActiveButton</C> and more — and{" "}
+          <C>styles</C> takes inline styles for the same parts. Colors are <C>--bt-*</C> variables, which a class can set
+          too: here the purple palette comes from Tailwind arbitrary properties on <C>className</C>.
         </>
       }
       toolbar={
@@ -362,6 +368,7 @@ function StylingExample() {
       rowKey="id"
       rowHeight={48}
       // Theme tokens from Tailwind arbitrary properties (dark: variants work too).
+      // The trailing ! is needed with Tailwind v4 — see the note below the demo.
       className="${STYLED_WRAPPER}"
       classNames={classNames}
       styles={styles}
@@ -369,7 +376,17 @@ function StylingExample() {
   );`,
         {
           imports: `import { BoltTable, type ClassNamesTypes, type ColumnType, type StylesTypes } from "bolt-table";`,
-          extra: `const classNames: ClassNamesTypes = ${objectCode(STYLED_CLASSNAMES)};
+          extra: `const classNames: ClassNamesTypes = {
+  // Properties the built-in stylesheet doesn't set: plain utilities work.
+  header: "${STYLED_CLASSNAMES.header}",
+  toolbar: "${STYLED_CLASSNAMES.toolbar}",
+  searchInput: "${STYLED_CLASSNAMES.searchInput}",
+  paginationInfo: "${STYLED_CLASSNAMES.paginationInfo}",
+  // Properties it does set (padding, radius, background, color): Tailwind v4 needs \`!\`.
+  cell: "${STYLED_CLASSNAMES.cell}",
+  paginationButton: "${STYLED_CLASSNAMES.paginationButton}",
+  paginationActiveButton: "${STYLED_CLASSNAMES.paginationActiveButton}",
+};
 
 // Header cells, the toolbar and the footer set layout (padding, borders) inline — change those with \`styles\`.
 const styles: StylesTypes = {
@@ -391,12 +408,21 @@ const styles: StylesTypes = {
           styles={styled ? STYLED_STYLES : undefined}
         />
       </DemoFrame>
-      <Callout type="tip" title="Which knob for what">
-        Colors: theme tokens (<C>themeOverrides</C> or <C>--bt-*</C> from a class). Typography, cell padding, borders,
-        button shapes: <C>classNames</C>. Header cells, the toolbar, the pagination footer and the status bar set their
-        padding, borders and backgrounds inline, so for those properties use <C>styles</C> (inline, merged last) or the
-        matching token (<C>headerBg</C>, <C>footerBg</C>…) — a class can still add anything they don't set, like the
-        toolbar background above.
+      <Callout type="tip" title="Which knob for what (and why the !)">
+        <p>
+          The built-in stylesheet is scoped to each table and wrapped in <C>:where()</C>, so it has zero specificity: a
+          class from plain CSS or CSS modules overrides it without <C>!important</C>. Tailwind v4 is different — it puts
+          utilities in <C>@layer utilities</C>, and unlayered rules beat layered ones regardless of specificity. Utilities
+          for properties the stylesheet doesn't touch (text size, letter-spacing, the toolbar background…) just work;
+          for ones it does set (theme variables, cell padding, button background, radius and color) add Tailwind's{" "}
+          <C>!</C> suffix, or use <C>themeOverrides</C> / <C>styles</C>.
+        </p>
+        <p className="pt-2">
+          Header cells, the toolbar, the pagination footer and the status bar set their padding, borders and
+          backgrounds inline, so change those with <C>styles</C> (merged last) or the matching token (<C>headerBg</C>,{" "}
+          <C>footerBg</C>…). Row and cell colors are best set with tokens, <C>rowStyle</C> or{" "}
+          <C>conditionalFormatting</C> styles.
+        </p>
       </Callout>
     </ExampleSection>
   );
@@ -1347,7 +1373,10 @@ function LocaleExample() {
   );`,
         {
           reactImports: "useState",
-          imports: `import { BoltTable, type BoltTableLocale, type ColumnType } from "bolt-table";`,
+          imports:
+            lang === "en"
+              ? undefined
+              : `import { BoltTable, type BoltTableLocale, type ColumnType } from "bolt-table";`,
           extra:
             lang === "en"
               ? undefined
@@ -1591,18 +1620,23 @@ function AIModeExample() {
       code={fullCode(
         `  const [last, setLast] = useState<AIResponse | null>(null);
   return (
-    <BoltTable<Monitor>
-      columns={columns}
-      data={data}
-      rowKey="id"
-      rowHeight={48}
-      aiMode
-      onAIQuery={mockAIQuery}         // offline stand-in; see the server example below
-      onAIInsights={mockAIInsights}   // (data, columns) => Promise<string>
-      onAIResponse={setLast}          // called after operations are applied
-      aiPlaceholder='Try "down monitors" or "sort by latency desc"'
-      aiButtonLabel="Ask the table"
-    />
+    <div style={{ height: 500, display: "flex", flexDirection: "column", gap: 8 }}>
+      <p>{last ? last.message : "Ask the table something."}</p>
+      <div style={{ flex: 1, minHeight: 0 }}>
+        <BoltTable<Monitor>
+          columns={columns}
+          data={data}
+          rowKey="id"
+          rowHeight={48}
+          aiMode
+          onAIQuery={mockAIQuery}         // offline stand-in; see the server example below
+          onAIInsights={mockAIInsights}   // (data, columns) => Promise<string>
+          onAIResponse={setLast}          // called after operations are applied
+          aiPlaceholder='Try "down monitors" or "sort by latency desc"'
+          aiButtonLabel="Ask the table"
+        />
+      </div>
+    </div>
   );`,
         {
           reactImports: "useState",

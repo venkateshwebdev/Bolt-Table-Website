@@ -166,3 +166,384 @@ export function ThemingDoc() {
 }
 
 <BoltTable className="orders-table" columns={columns} data={data} />`}</CodeBlock>
+      <Callout type="warn" title="Menus are portalled">
+        Header and cell menus, the column picker and the drag preview render in <C>document.body</C>. They receive{" "}
+        <C>accentColor</C> and <C>themeOverrides</C>, but not variables set by a class on the table wrapper. To theme
+        them from CSS too, target <C>[data-bt-root]</C>, which marks both the table and its popovers (it still has
+        more specificity than the built-in defaults).
+      </Callout>
+      <CodeBlock>{`/* Every BoltTable on the page, including its menus */
+[data-bt-root] {
+  --bt-accent: var(--brand);
+  --bt-menu-bg: var(--popover);
+}`}</CodeBlock>
+      <H3>Scoping and precedence</H3>
+      <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
+        <li>
+          Each table injects its own stylesheet scoped to its instance, so two tables with different accents or themes
+          never affect each other (or the rest of the page).
+        </li>
+        <li>
+          Precedence, lowest first: built-in palette for <C>theme</C> → your CSS variables → legacy <C>styles</C>{" "}
+          shortcuts (<C>pinnedBg</C>, <C>rowHover</C>…) → <C>accentColor</C> → <C>themeOverrides</C>.
+        </li>
+        <li>
+          A plain <C>styles.wrapper.background</C>/<C>backgroundColor</C> also becomes the <C>background</C> token, so
+          derived surfaces match it.
+        </li>
+        <li>
+          Browsers without <C>color-mix()</C> (Safari &lt; 16.2, Chrome &lt; 111) get opaque fallback colors for the
+          mixed tokens (header, pinned columns, footer, panels, group headers, selection). The fallbacks are based on
+          the default blue accent; set <C>rowSelectedBg</C> and <C>focusRing</C> explicitly if you support those
+          browsers with a custom accent.
+        </li>
+      </ul>
+    </DocSection>
+  );
+}
+
+const CLASS_KEYS: [string, string, boolean][] = [
+  ["wrapper", "Outermost wrapper div (same element as className). A plain background in styles.wrapper also sets the background token.", true],
+  ["header", "Every header cell, including group headers and the column drag preview.", true],
+  ["pinnedHeader", "Additionally on pinned header cells.", true],
+  ["cell", "Every body cell.", true],
+  ["pinnedCell", "Additionally on cells of pinned columns.", true],
+  ["row", "Every row element.", true],
+  ["pinnedRow", "Additionally on pinned rows.", true],
+  ["dragHeader", "The floating preview while dragging a column.", true],
+  ["expandedRow", "Expanded row panels.", true],
+  ["groupHeader", "Row-group header rows.", true],
+  ["emptyState", "Default empty state (not used with emptyRenderer).", true],
+  ["toolbar", "Toolbar.", true],
+  ["searchInput", "Global search input.", true],
+  ["filterDrawer", "Filter builder drawer.", true],
+  ["aiBar", "AI input bar.", true],
+  ["masterDetailPanel", "Master-detail panel.", true],
+  ["statusBar", "Status bar.", true],
+  ["pagination", "Pagination footer.", true],
+  ["paginationButton", "Every pagination button.", true],
+  ["paginationActiveButton", "Additionally on the current page button.", true],
+  ["paginationSelect", "Page-size select.", true],
+  ["paginationInfo", "The \"1–15 of 200\" text.", true],
+];
+
+export function StylingDoc() {
+  return (
+    <DocSection id="docs-styling" title="Styling">
+      <p>
+        Prefer <a href="#docs-theming" className="underline underline-offset-2">theme tokens</a> for colors. For layout,
+        typography and anything else, every part of the table accepts a class (<C>classNames</C>) and inline styles (
+        <C>styles</C>). Because built-in styles have zero specificity, plain utility classes work without{" "}
+        <C>!important</C>. The table inherits <C>font-family</C> and <C>font-size</C> from its parent; menus copy the
+        table's font.
+      </p>
+      <CodeBlock>{`<BoltTable
+  columns={columns}
+  data={data}
+  className="rounded-lg border text-sm"
+  classNames={{
+    header: "uppercase tracking-wide text-xs",
+    cell: "tabular-nums",
+    pagination: "border-t-0",
+  }}
+  styles={{ row: { borderBottom: "none" }, groupHeader: { fontWeight: 600 } }}
+/>`}</CodeBlock>
+      <H3>classNames / styles keys</H3>
+      <p>
+        Both props accept the same keys; <C>classNames</C> takes strings, <C>styles</C> takes{" "}
+        <C>CSSProperties</C>.
+      </p>
+      <PropTable
+        rows={CLASS_KEYS.map(([name, description]) => ({ name, type: "string / CSSProperties", description }))}
+      />
+      <H3>styles-only keys</H3>
+      <PropTable
+        rows={[
+          { name: "contextMenuItem", type: "CSSProperties", description: "Every header and cell menu item (built-in and custom)." },
+          { name: "pinnedBg", type: "string", description: "Shortcut for themeOverrides.pinnedColumnBg (and pinnedRowBg unless set). Prefer themeOverrides." },
+          { name: "pinnedRowBg", type: "string", description: "Shortcut for themeOverrides.pinnedRowBg." },
+          { name: "rowHover", type: "CSSProperties", description: "Only backgroundColor is used: shortcut for themeOverrides.rowHoverBg." },
+          { name: "rowSelected", type: "CSSProperties", description: "Only backgroundColor is used: shortcut for rowSelectedBg and rowSelectedHoverBg." },
+        ]}
+      />
+      <H3>Per row and per column</H3>
+      <p>
+        <C>rowClassName(record, index)</C> and <C>rowStyle(record, index)</C> style individual rows. A plain background
+        color returned by <C>rowStyle</C> also tints the row's pinned cells (which are otherwise opaque); hover and
+        selection tints are layered on top. Columns take <C>className</C> and <C>style</C> for their cells and header.
+        For value-based rules, use{" "}
+        <a href="#docs-conditional-formatting" className="underline underline-offset-2">conditional formatting</a>.
+      </p>
+      <p>
+        Inline <C>styles</C>, <C>classNames</C> and <C>locale</C> objects are compared by content, so defining them
+        inline doesn't re-render rows.
+      </p>
+    </DocSection>
+  );
+}
+
+export function ConditionalFormattingDoc() {
+  return (
+    <DocSection id="docs-conditional-formatting" title="Conditional formatting">
+      <p>
+        <C>conditionalFormatting</C> is a list of declarative rules. Each rule's <C>condition</C> decides whether its{" "}
+        <C>style</C> and/or <C>className</C> apply to a cell — or to the whole row with <C>applyToRow</C>.
+      </p>
+      <CodeBlock>{`<BoltTable<Account>
+  columns={columns}
+  data={accounts}
+  conditionalFormatting={[
+    // Cells of the "balance" column below zero
+    {
+      columns: ["balance"],
+      condition: (value) => Number(value) < 0,
+      style: { color: "#dc2626", fontWeight: 600 },
+    },
+    // Whole row when any listed column matches
+    {
+      columns: ["status"],
+      applyToRow: true,
+      condition: (value) => value === "suspended",
+      style: { backgroundColor: "rgba(239, 68, 68, 0.08)" },
+    },
+    // Whole row, based on the record (no columns: called once per row with value undefined)
+    {
+      applyToRow: true,
+      condition: (_value, record) => record.vip,
+      className: "font-semibold",
+    },
+  ]}
+/>`}</CodeBlock>
+      <ul className="list-disc pl-5 space-y-1 text-muted-foreground">
+        <li>
+          Cell rules: <C>condition(value, record, columnKey)</C> is called for each cell of the listed <C>columns</C>{" "}
+          (every column when omitted); <C>value</C> is read by the column's <C>dataIndex</C>.
+        </li>
+        <li>
+          Row rules with <C>columns</C> match when any listed column's value satisfies the condition; without{" "}
+          <C>columns</C> they receive <C>undefined</C> as the value and should test the record.
+        </li>
+        <li>Later rules override earlier ones; a rule that throws is skipped.</li>
+      </ul>
+    </DocSection>
+  );
+}
+
+const ICONS: PropRow[] = [
+  { name: "gripVertical", type: "ReactNode", description: "Column drag grip, row drag grips, drag previews. Replaces the deprecated gripIcon prop." },
+  { name: "sortAsc", type: "ReactNode", description: "Ascending indicator, hover hint, \"Sort A → Z\" menu item." },
+  { name: "sortDesc", type: "ReactNode", description: "Descending indicator, \"Sort Z → A\" menu item." },
+  { name: "filter", type: "ReactNode", description: "Active-filter indicator, \"Filter Column\" item, filter builder button and drawer, saved AI filters button." },
+  { name: "filterClear", type: "ReactNode", description: "\"Clear Filter\" menu item." },
+  { name: "pin", type: "ReactNode", description: "Pin column / pin row menu items." },
+  { name: "pinOff", type: "ReactNode", description: "Unpin items and the unpin button on pinned headers." },
+  { name: "eyeOff", type: "ReactNode", description: "\"Hide Column\" menu item." },
+  { name: "chevronRight", type: "ReactNode", description: "Collapsed expand toggle; next-page button." },
+  { name: "chevronDown", type: "ReactNode", description: "Expanded expand toggle." },
+  { name: "chevronLeft", type: "ReactNode", description: "Previous-page button." },
+  { name: "chevronsLeft", type: "ReactNode", description: "First-page button." },
+  { name: "chevronsRight", type: "ReactNode", description: "Last-page button." },
+  { name: "copy", type: "ReactNode", description: "\"Copy\" cell menu item." },
+  { name: "edit", type: "ReactNode", description: "\"Edit\" cell menu item." },
+  { name: "search", type: "ReactNode", description: "Global search input." },
+  { name: "columns", type: "ReactNode", description: "Column picker button." },
+  { name: "close", type: "ReactNode", description: "Clear search, close buttons of drawers, panels and the AI bar." },
+  { name: "sparkles", type: "ReactNode", description: "AI button and AI result banner." },
+  { name: "send", type: "ReactNode", description: "AI send button." },
+  { name: "loader", type: "ReactNode", description: "AI send button while waiting." },
+  { name: "maximize", type: "ReactNode", deprecated: true, description: "Not rendered anywhere." },
+  { name: "minimize", type: "ReactNode", deprecated: true, description: "Not rendered anywhere." },
+];
+
+export function IconsDoc() {
+  return (
+    <DocSection id="docs-icons" title="Icons">
+      <p>
+        Built-in icons are small inline SVGs. Replace any of them with <C>icons</C> (type <C>BoltTableIcons</C>); size
+        your icons yourself (the defaults are 12–14px).
+      </p>
+      <CodeBlock>{`import { ArrowDownWideNarrow, ArrowUpNarrowWide, GripVertical } from "lucide-react";
+
+<BoltTable
+  columns={columns}
+  data={data}
+  icons={{
+    sortAsc: <ArrowUpNarrowWide size={14} />,
+    sortDesc: <ArrowDownWideNarrow size={14} />,
+    gripVertical: <GripVertical size={12} />,
+  }}
+/>`}</CodeBlock>
+      <PropTable rows={ICONS} />
+      <p>
+        Tree and group toggles use their own props (<C>treeData.expandIcon</C>, <C>groupHeaderRender</C>), and{" "}
+        <C>expandable.expandIcon</C> replaces the whole expand toggle.
+      </p>
+    </DocSection>
+  );
+}
+
+type LocaleRow = [key: string, defaultValue: string, signature?: string];
+
+const LOCALE_GROUPS: [string, LocaleRow[]][] = [
+  [
+    "General & toolbar",
+    [
+      ["noData", "No data"],
+      ["searchPlaceholder", "Search all columns..."],
+      ["clearSearch", "Clear search"],
+      ["columnSettings", "Column settings"],
+      ["columns", "Columns"],
+    ],
+  ],
+  [
+    "Header menu",
+    [
+      ["sortAscending", "Sort A → Z"],
+      ["sortDescending", "Sort Z → A"],
+      ["filterColumn", "Filter Column"],
+      ["filterPlaceholder", "Filter..."],
+      ["filteredBy", "Filtered: ${summary}", "(summary: string) => string"],
+      ["clearFilter", "Clear Filter"],
+      ["rangeFrom", "From"],
+      ["rangeTo", "To"],
+      ["rangeMin", "Min"],
+      ["rangeMax", "Max"],
+      ["applyFilter", "Apply"],
+      ["pinLeft", "Pin Left"],
+      ["unpinLeft", "Unpin Left"],
+      ["pinRight", "Pin Right"],
+      ["unpinRight", "Unpin Right"],
+      ["unpinColumn", "Unpin column"],
+      ["hideColumn", "Hide Column"],
+      ["resizeColumn", "Resize ${title} column (double-click to auto-fit)", "(title: string) => string"],
+    ],
+  ],
+  [
+    "Cell menu & rows",
+    [
+      ["pinRowTop", "Pin Row to Top"],
+      ["unpinRowTop", "Unpin Row from Top"],
+      ["pinRowBottom", "Pin Row to Bottom"],
+      ["unpinRowBottom", "Unpin Row from Bottom"],
+      ["edit", "Edit"],
+      ["copy", "Copy"],
+      ["selectRow", "Select row"],
+      ["selectAllRows", "Select all rows"],
+      ["expandRow", "Expand row"],
+      ["collapseRow", "Collapse row"],
+      ["dragRow", "Drag to reorder row"],
+      ["rowDragLabel", "Row ${n}", "(rowNumber: number) => string"],
+      ["closeDetail", "Close detail"],
+    ],
+  ],
+  [
+    "Pagination & status bar",
+    [
+      ["pagination", "Pagination"],
+      ["firstPage", "First page"],
+      ["previousPage", "Previous page"],
+      ["nextPage", "Next page"],
+      ["lastPage", "Last page"],
+      ["paginationRange", "${start}–${end} of ${total}", "(start, end, total) => string"],
+      ["pageSizeOption", "${size} / page", "(size: number) => string"],
+      ["statusRows", "${total} rows / ${filtered} of ${total} rows", "(filtered, total) => string"],
+      ["statusSelected", "${n} selected", "(count: number) => string"],
+      ["statusFilters", "${n} filter(s) active", "(count: number) => string"],
+      ["statusSorted", "Sorted by ${n} column(s)", "(count: number) => string"],
+    ],
+  ],
+  [
+    "Filter builder",
+    [
+      ["filters", "Filters"],
+      ["filterBuilder", "Filter Builder"],
+      ["filterLogic", "Logic"],
+      ["matchAll", "Match ALL"],
+      ["matchAny", "Match ANY"],
+      ["column", "Column"],
+      ["selectColumn", "Select column..."],
+      ["operator", "Operator"],
+      ["value", "Value"],
+      ["enterValue", "Enter value..."],
+      ["addCondition", "Add condition"],
+      ["removeCondition", "Remove condition"],
+      ["clearAll", "Clear All"],
+      ["applyFilters", "Apply Filters"],
+      ["close", "Close"],
+      [
+        "operators",
+        "Contains, Equals, Not equals, Greater than, …",
+        "Record<\"contains\" | \"eq\" | \"neq\" | \"gt\" | \"gte\" | \"lt\" | \"lte\" | \"startsWith\" | \"endsWith\", string>",
+      ],
+    ],
+  ],
+  [
+    "AI",
+    [
+      ["askAI", "Ask AI"],
+      ["aiPlaceholder", "Ask AI anything about your data..."],
+      ["aiSend", "Send"],
+      ["aiClose", "Close AI"],
+      ["aiInsights", "Insights"],
+      ["aiInsightsTitle", "AI Insights"],
+      ["aiAnalyzing", "Analyzing..."],
+      ["aiChart", "Chart"],
+      ["aiGenerating", "Generating..."],
+      ["aiSavedFilters", "Saved AI filters"],
+      ["aiSaveFilter", "Save Filter"],
+      ["aiSaved", "Saved"],
+      ["aiClear", "Clear"],
+      ["aiRemove", "Remove"],
+      ["aiAppliedSaved", "Applied saved filter: ${label}", "(label: string) => string"],
+      ["aiApplied", "AI operations applied."],
+      ["aiFailed", "AI query failed"],
+      ["aiNotConfigured", "AI mode requires the onAIQuery prop (or aiConfig)."],
+      ["aiInsightsFailed", "Failed to generate insights"],
+      ["aiChartFailed", "Chart generation failed"],
+    ],
+  ],
+];
+
+export function LocalizationDoc() {
+  return (
+    <DocSection id="docs-localization" title="Localization" isNew>
+      <p>
+        Every user-visible string — labels, placeholders, menu items, ARIA labels, pagination and status text — comes
+        from the <C>locale</C> prop. Pass a partial <C>BoltTableLocale</C>; missing keys fall back to English (
+        <C>defaultLocale</C>). Keys marked <em>fn</em> are functions so you can handle plurals and word order.
+      </p>
+      <CodeBlock>{`import type { BoltTableLocale } from "bolt-table";
+
+// Module scope: functions defined inline would be new on every render.
+const de: Partial<BoltTableLocale> = {
+  noData: "Keine Daten",
+  searchPlaceholder: "Alle Spalten durchsuchen…",
+  sortAscending: "Aufsteigend sortieren",
+  sortDescending: "Absteigend sortieren",
+  paginationRange: (start, end, total) => start + "–" + end + " von " + total,
+  pageSizeOption: (size) => size + " / Seite",
+  statusRows: (filtered, total) => (filtered === total ? total + " Zeilen" : filtered + " von " + total + " Zeilen"),
+};
+
+<BoltTable locale={de} columns={columns} data={data} />`}</CodeBlock>
+      <p>
+        A few props override single strings: <C>columnSettingsLabel</C> (<C>columns</C>), <C>aiButtonLabel</C> (
+        <C>askAI</C>), <C>aiPlaceholder</C> (<C>aiPlaceholder</C>). Dates and numbers inside cells are yours to format
+        in <C>render</C>.
+      </p>
+      {LOCALE_GROUPS.map(([group, rows]) => (
+        <div key={group} className="space-y-2">
+          <H3>{group}</H3>
+          <PropTable
+            rows={rows.map(([name, def, signature]) => ({
+              name: signature ? name + " (fn)" : name,
+              type: signature ?? "string",
+              default: def,
+              description: "",
+            }))}
+          />
+        </div>
+      ))}
+    </DocSection>
+  );
+}
