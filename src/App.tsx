@@ -5,6 +5,7 @@ import {
   useMemo,
   useCallback,
   useEffect,
+  useRef,
   type ReactNode,
 } from "react";
 import { Github, Linkedin, Mail } from "lucide-react";
@@ -320,6 +321,26 @@ function ExampleSection({
   children: ReactNode;
 }) {
   const [showCode, setShowCode] = useState(false);
+  // Only keep the demo mounted while it is near the viewport; ~40 tables
+  // mounted together make the page slow to load, scroll and re-render.
+  // Off-screen, a placeholder holds the demo's last height so nothing jumps.
+  const [inView, setInView] = useState(false);
+  const [height, setHeight] = useState(595); // height of most demos
+  const demoRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = demoRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) setHeight(entry.boundingClientRect.height);
+        setInView(entry.isIntersecting);
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div id={id} className="space-y-4 scroll-mt-24">
@@ -349,7 +370,13 @@ function ExampleSection({
       </div>
       {toolbar}
       {showCode && <CodeBlock>{code}</CodeBlock>}
-      {children}
+      <div
+        ref={demoRef}
+        className={inView ? "space-y-4" : "rounded-lg border bg-muted/30"}
+        style={inView ? undefined : { height }}
+      >
+        {inView && children}
+      </div>
     </div>
   );
 }
@@ -1259,59 +1286,51 @@ function ServerSideExample() {
   const [sortKey, setSortKey] = useState("");
   const [sortDir, setSortDir] = useState<SortDirection>(null);
   const [filters, setFilters] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(false);
   const [data, setData] = useState<Monitor[]>([]);
   const [total, setTotal] = useState(0);
-
-  const fetchData = useCallback(
-    (
-      p: number,
-      ps: number,
-      sk: string,
-      sd: SortDirection,
-      f: Record<string, string>,
-    ) => {
-      setLoading(true);
-      setTimeout(() => {
-        let result = [...allData];
-
-        Object.entries(f).forEach(([key, val]) => {
-          if (val) {
-            result = result.filter((row) => {
-              const cell = String(
-                row[key as keyof Monitor] ?? "",
-              ).toLowerCase();
-              return cell.includes(val.toLowerCase());
-            });
-          }
-        });
-
-        if (sk && sd) {
-          result.sort((a, b) => {
-            const av = a[sk as keyof Monitor];
-            const bv = b[sk as keyof Monitor];
-            if (typeof av === "number" && typeof bv === "number")
-              return sd === "asc" ? av - bv : bv - av;
-            return sd === "asc"
-              ? String(av).localeCompare(String(bv))
-              : String(bv).localeCompare(String(av));
-          });
-        }
-
-        setTotal(result.length);
-        const start = (p - 1) * ps;
-        setData(result.slice(start, start + ps));
-        setLoading(false);
-      }, 600);
-    },
-    [],
+  const query = useMemo(
+    () => ({ page, pageSize, sortKey, sortDir, filters }),
+    [page, pageSize, sortKey, sortDir, filters],
   );
+  const [loadedQuery, setLoadedQuery] = useState<typeof query>();
+  const loading = loadedQuery !== query;
 
   useEffect(() => {
-    const abortController = new AbortController();
-    fetchData(page, pageSize, sortKey, sortDir, filters);
-    return () => abortController.abort();
-  }, [page, pageSize, sortKey, sortDir, filters, fetchData]);
+    // Simulated server request; dropped if the query changes before it returns.
+    const timer = setTimeout(() => {
+      let result = [...allData];
+
+      Object.entries(query.filters).forEach(([key, val]) => {
+        if (val) {
+          result = result.filter((row) => {
+            const cell = String(
+              row[key as keyof Monitor] ?? "",
+            ).toLowerCase();
+            return cell.includes(val.toLowerCase());
+          });
+        }
+      });
+
+      const { sortKey: sk, sortDir: sd } = query;
+      if (sk && sd) {
+        result.sort((a, b) => {
+          const av = a[sk as keyof Monitor];
+          const bv = b[sk as keyof Monitor];
+          if (typeof av === "number" && typeof bv === "number")
+            return sd === "asc" ? av - bv : bv - av;
+          return sd === "asc"
+            ? String(av).localeCompare(String(bv))
+            : String(bv).localeCompare(String(av));
+        });
+      }
+
+      setTotal(result.length);
+      const start = (query.page - 1) * query.pageSize;
+      setData(result.slice(start, start + query.pageSize));
+      setLoadedQuery(query);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [query]);
 
   return (
     <ExampleSection
@@ -2402,7 +2421,8 @@ function ColumnHidingExample() {
               onClick={() =>
                 setHiddenColumns((prev) => {
                   const next = new Set(prev);
-                  next.has(key) ? next.delete(key) : next.add(key);
+                  if (next.has(key)) next.delete(key);
+                  else next.add(key);
                   return next;
                 })
               }
@@ -2423,7 +2443,8 @@ function ColumnHidingExample() {
           onColumnHide={(key, hidden) => {
             setHiddenColumns((prev) => {
               const next = new Set(prev);
-              hidden ? next.add(key) : next.delete(key);
+              if (hidden) next.add(key);
+              else next.delete(key);
               return next;
             });
           }}
@@ -3698,7 +3719,8 @@ function ToolbarCustomizationExample() {
 
 // ─── App ─────────────────────────────────────────────────────────────────────
 
-export default function App() {
+// Owns the theme state so toggling it doesn't re-render every example table.
+function ThemeToggle() {
   const [isDark, setIsDark] = useState(() => {
     if (typeof window !== "undefined") {
       return window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -3710,6 +3732,46 @@ export default function App() {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
 
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() => setIsDark(!isDark)}
+      className="h-8 w-8 p-0"
+    >
+      {isDark ? (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+      ) : (
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      )}
+    </Button>
+  );
+}
+
+export default function App() {
   return (
     <div className="min-h-screen bg-background">
       <header className="sticky top-0 z-50 border-b bg-background/80 backdrop-blur-lg">
@@ -3757,41 +3819,7 @@ export default function App() {
               </Button>
             </a>
             <Separator orientation="vertical" className="h-4" />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setIsDark(!isDark)}
-              className="h-8 w-8 p-0"
-            >
-              {isDark ? (
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
-                </svg>
-              ) : (
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-                </svg>
-              )}
-            </Button>
+            <ThemeToggle />
           </div>
         </div>
       </header>
@@ -3860,8 +3888,15 @@ export default function App() {
                 onClick={(e) => {
                   e.preventDefault();
                   const el = document.getElementById(anchor);
-                  if (el)
-                    el.scrollIntoView({ behavior: "smooth", block: "start" });
+                  if (!el) return;
+                  el.scrollIntoView({ behavior: "smooth", block: "start" });
+                  // Demos mount/unmount as the page scrolls past them, which
+                  // can move the target; snap to it once scrolling settles.
+                  window.addEventListener(
+                    "scrollend",
+                    () => el.scrollIntoView({ block: "start" }),
+                    { once: true },
+                  );
                 }}
               >
                 <Badge
