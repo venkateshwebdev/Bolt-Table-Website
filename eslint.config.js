@@ -20,4 +20,9 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // Content modules export example/doc registries and shared helpers alongside components.
+    files: ['src/site/**', 'src/examples/**', 'src/docs/**'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])
