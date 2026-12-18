@@ -63,7 +63,14 @@ function readTabFromHash(): Tab {
 
 function scrollToAnchor(anchor: string) {
   // Wait a frame so a tab switch has rendered its content.
-  requestAnimationFrame(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  requestAnimationFrame(() => {
+    const el = document.getElementById(anchor);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    // Demos mount/unmount as the page scrolls past them, which can move the
+    // target; snap to it once scrolling settles.
+    window.addEventListener("scrollend", () => el.scrollIntoView({ block: "start" }), { once: true });
+  });
 }
 
 function SideNav({ groups }: { groups: { title: string; items: { id: string; label: string; isNew?: boolean }[] }[] }) {

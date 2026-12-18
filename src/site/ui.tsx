@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Code2, Copy } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -54,6 +54,9 @@ export function SectionHeader({ title, description, isNew }: { title: string; de
   );
 }
 
+/** Height of most demos, used until a demo has been measured. */
+const DEMO_PLACEHOLDER_HEIGHT = 440;
+
 /** A live demo with a "View code" toggle. */
 export function ExampleSection({
   id,
@@ -73,6 +76,27 @@ export function ExampleSection({
   children: ReactNode;
 }) {
   const [showCode, setShowCode] = useState(false);
+  // Only keep the demo mounted while it is near the viewport; ~40 tables
+  // mounted together make the page slow to load, scroll and re-render.
+  // Off-screen, a placeholder holds the demo's last height so nothing jumps.
+  const [inView, setInView] = useState(false);
+  const [height, setHeight] = useState(DEMO_PLACEHOLDER_HEIGHT);
+  const demoRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = demoRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) setHeight(entry.boundingClientRect.height);
+        setInView(entry.isIntersecting);
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <section id={id} className="space-y-4 scroll-mt-24">
       <div className="flex items-start justify-between gap-4">
@@ -89,7 +113,13 @@ export function ExampleSection({
       </div>
       {toolbar && <div className="flex flex-wrap items-center gap-2">{toolbar}</div>}
       {showCode && <CodeBlock>{code}</CodeBlock>}
-      {children}
+      <div
+        ref={demoRef}
+        className={inView ? "space-y-4" : "rounded-lg border bg-muted/30"}
+        style={inView ? undefined : { height }}
+      >
+        {inView && children}
+      </div>
     </section>
   );
 }
